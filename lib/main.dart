@@ -49,12 +49,23 @@ class Article {
   });
 
   factory Article.fromBloggerJson(Map<String, dynamic> entry) {
-    final idRaw = (entry['id']?['$t'] ?? '').toString();
+    final idNode = entry['id'];
+    final idRaw = idNode is Map ? (idNode['\$t'] ?? '').toString() : '';
     final postMatch = RegExp(r'post-(\d+)').firstMatch(idRaw);
     final postId = postMatch != null ? postMatch.group(1)! : idRaw;
 
-    final title = (entry['title']?['$t'] ?? 'بدون عنوان').toString().trim();
-    final rawHtml = (entry['content']?['$t'] ?? entry['summary']?['$t'] ?? '').toString();
+    final titleNode = entry['title'];
+    final rawTitle = titleNode is Map ? (titleNode['\$t'] ?? 'بدون عنوان').toString() : 'بدون عنوان';
+    final title = rawTitle.trim().isEmpty ? 'بدون عنوان' : rawTitle.trim();
+
+    final contentNode = entry['content'];
+    final summaryNode = entry['summary'];
+    String rawHtml = '';
+    if (contentNode is Map && contentNode['\$t'] != null) {
+      rawHtml = contentNode['\$t'].toString();
+    } else if (summaryNode is Map && summaryNode['\$t'] != null) {
+      rawHtml = summaryNode['\$t'].toString();
+    }
 
     String link = kSiteUrl;
     final links = entry['link'];
@@ -67,21 +78,24 @@ class Article {
       }
     }
 
-    String img = entry['media$thumbnail']?['url']?.toString() ?? '';
+    String img = '';
+    final thumbNode = entry['media\$thumbnail'];
+    if (thumbNode is Map && thumbNode['url'] != null) {
+      img = thumbNode['url'].toString();
+    }
     if (img.isEmpty) {
-      final imgMatch = RegExp(r'<img[^>]+src=["\x27]([^"\x27]+)["\x27]', caseSensitive: false)
-          .firstMatch(rawHtml);
-      if (imgMatch != null) {
-        img = imgMatch.group(1)!;
+      final imgMatch = RegExp('src=["\']([^"\']+)["\']', caseSensitive: false).firstMatch(rawHtml);
+      if (imgMatch != null && imgMatch.groupCount >= 1) {
+        img = imgMatch.group(1) ?? '';
       }
     }
     if (img.isEmpty) {
       img = 'https://images.unsplash.com/photo-1578632767115-351597cf2477?w=1200&q=80';
     } else {
       img = img
-          .replaceAllMapped(RegExp(r'/s\d+(-c)?/'), (_) => '/s1600/')
-          .replaceAllMapped(RegExp(r'/w\d+-h\d+(-p-k-no-nu)?/'), (_) => '/s1600/')
-          .replaceAllMapped(RegExp(r'=s\d+(-c)?$'), (_) => '=s1600');
+          .replaceAll('/s72-c/', '/s1600/')
+          .replaceAll('/s72/', '/s1600/')
+          .replaceAll('/w72-h72-p-k-no-nu/', '/s1600/');
     }
 
     String category = 'أنمي';
@@ -98,21 +112,20 @@ class Article {
       );
     }
 
-    final published = (entry['published']?['$t'] ?? '').toString();
+    final pubNode = entry['published'];
+    final published = pubNode is Map ? (pubNode['\$t'] ?? '').toString() : '';
     final shortDate = published.length >= 10 ? published.substring(0, 10) : 'حديثاً';
-    final commentsCount = int.tryParse((entry['thr$total']?['$t'] ?? '0').toString()) ?? 0;
+
+    final thrNode = entry['thr\$total'];
+    final commentsCount = thrNode is Map ? (int.tryParse((thrNode['\$t'] ?? '0').toString()) ?? 0) : 0;
 
     final cleanText = rawHtml
-        .replaceAll(RegExp(r'<style[^>]*>[\s\S]*?</style>', caseSensitive: false), '')
-        .replaceAll(RegExp(r'<script[^>]*>[\s\S]*?</script>', caseSensitive: false), '')
-        .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
-        .replaceAll(RegExp(r'</p>|</div>|</h[1-6]>|</li>', caseSensitive: false), '\n\n')
-        .replaceAll(RegExp(r'<[^>]+>'), '')
+        .replaceAll(RegExp(r'<[^>]*>'), ' ')
         .replaceAll('&nbsp;', ' ')
         .replaceAll('&amp;', '&')
         .replaceAll('&quot;', '"')
         .replaceAll('&#39;', "'")
-        .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+        .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
 
     return Article(
@@ -139,14 +152,14 @@ class Article {
       };
 
   factory Article.fromMap(Map<String, dynamic> m) => Article(
-        id: m['id'] ?? '',
-        title: m['title'] ?? '',
-        url: m['url'] ?? kSiteUrl,
-        image: m['image'] ?? '',
-        category: m['category'] ?? 'أنمي',
-        published: m['published'] ?? '',
-        plainText: m['plainText'] ?? '',
-        commentsCount: m['commentsCount'] ?? 0,
+        id: (m['id'] ?? '').toString(),
+        title: (m['title'] ?? '').toString(),
+        url: (m['url'] ?? kSiteUrl).toString(),
+        image: (m['image'] ?? '').toString(),
+        category: (m['category'] ?? 'أنمي').toString(),
+        published: (m['published'] ?? '').toString(),
+        plainText: (m['plainText'] ?? '').toString(),
+        commentsCount: int.tryParse((m['commentsCount'] ?? '0').toString()) ?? 0,
       );
 }
 
@@ -257,7 +270,10 @@ class _HomeScreenState extends State<HomeScreen> {
           restored.add(Article.fromMap(jsonDecode(item) as Map<String, dynamic>));
         }
         if (restored.isNotEmpty && mounted) {
-          setState(() => _articles.addAll(restored));
+          setState(() {
+            _articles.clear();
+            _articles.addAll(restored);
+          });
         }
       }
     } catch (_) {}
@@ -333,7 +349,10 @@ class _HomeScreenState extends State<HomeScreen> {
       final resp = await http.get(uri).timeout(const Duration(seconds: 15));
       if (resp.statusCode == 200) {
         final data = jsonDecode(resp.body) as Map<String, dynamic>;
-        final rawEntries = (data['feed']?['entry'] as List?) ?? [];
+        final feedNode = data['feed'];
+        final rawEntries = (feedNode is Map && feedNode['entry'] is List)
+            ? feedNode['entry'] as List
+            : <dynamic>[];
         final parsed = rawEntries
             .whereType>()
             .map(Article.fromBloggerJson)
@@ -629,17 +648,24 @@ class _ArticleDetailScreenState extends State<ArticleDetailScreen> {
       final resp = await http.get(uri).timeout(const Duration(seconds: 12));
       if (resp.statusCode == 200) {
         final data = jsonDecode(resp.body) as Map<String, dynamic>;
-        final raw = (data['feed']?['entry'] as List?) ?? [];
+        final feedNode = data['feed'];
+        final raw = (feedNode is Map && feedNode['entry'] is List)
+            ? feedNode['entry'] as List
+            : <dynamic>[];
         final parsed = >[];
         for (final c in raw) {
           if (c is Map) {
-            final author = c['author'] is List && (c['author'] as List).isNotEmpty
-                ? ((c['author'] as List).first['name']?['$t'] ?? 'زائر').toString()
-                : 'زائر';
-            final body = (c['content']?['$t'] ?? '')
-                .toString()
-                .replaceAll(RegExp(r'<[^>]+>'), '')
-                .trim();
+            String author = 'زائر';
+            final authorList = c['author'];
+            if (authorList is List && authorList.isNotEmpty && authorList.first is Map) {
+              final nameNode = (authorList.first as Map)['name'];
+              if (nameNode is Map && nameNode['\$t'] != null) {
+                author = nameNode['\$t'].toString();
+              }
+            }
+            final contentNode = c['content'];
+            final rawBody = contentNode is Map ? (contentNode['\$t'] ?? '').toString() : '';
+            final body = rawBody.replaceAll(RegExp(r'<[^>]*>'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
             if (body.isNotEmpty) {
               parsed.add({'author': author, 'body': body});
             }
@@ -718,8 +744,8 @@ class _ArticleDetailScreenState extends State<ArticleDetailScreen> {
               (c) => Card(
                 margin: const EdgeInsets.only(bottom: 8),
                 child: ListTile(
-                  title: Text(c['author']!, style: const TextStyle(fontWeight: FontWeight.bold)),
-                  subtitle: Text(c['body']!),
+                  title: Text(c['author'] ?? 'زائر', style: const TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: Text(c['body'] ?? ''),
                 ),
               ),
             ),
