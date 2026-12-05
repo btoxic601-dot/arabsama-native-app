@@ -6,12 +6,11 @@ workflows:
       xcode: latest
     scripts:
       - name: Ensure Android and iOS platform folders exist
+        script: flutter create --platforms=android,ios --org org.arabsama --project-name arabsama_native .
+      - name: Configure Android manifest
         script: |
-          if [ ! -f "android/app/build.gradle" ] && [ ! -f "android/app/build.gradle.kts" ]; then
-            flutter create --platforms=android,ios --org org.arabsama --project-name arabsama_native .
-          fi
-          python3 -c '
-          manifest = """<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+          cat << 'EOF' > android/app/src/main/AndroidManifest.xml
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
               <application
                   android:label="ArabSama.org"
@@ -38,10 +37,7 @@ workflows:
                       android:value="2" />
               </application>
           </manifest>
-          """
-          with open("android/app/src/main/AndroidManifest.xml", "w", encoding="utf-8") as f:
-              f.write(manifest)
-          '
+          EOF
       - name: Get Flutter dependencies
         script: flutter pub get
       - name: Build Android APK
@@ -50,7 +46,7 @@ workflows:
         script: flutter build appbundle --release
       - name: Build iOS IPA (unsigned archive for App Store Connect / TestFlight)
         script: flutter build ipa --release --no-codesign
-    artifacts: Generate Android and iOS platform files in Codemagic
+    artifacts:
       - build/app/outputs/flutter-apk/*.apk
       - build/app/outputs/bundle/release/*.aab
       - build/ios/ipa/*.ipa
