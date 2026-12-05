@@ -1,0 +1,19 @@
+workflows:
+  android-and-ios-build:
+    name: ArabSama Native Android & iOS Build
+    environment:
+      flutter: stable
+      xcode: latest
+    scripts:
+      - name: Get Flutter dependencies
+        script: flutter pub get
+      - name: Build Android APK
+        script: flutter build apk --release
+      - name: Build Android App Bundle (Google Play)
+        script: flutter build appbundle --release
+      - name: Build iOS IPA (unsigned archive for App Store Connect / TestFlight)
+        script: flutter build ipa --release --no-codesign
+    artifacts:
+      - build/app/outputs/flutter-apk/*.apk
+      - build/app/outputs/bundle/release/*.aab
+      - build/ios/ipa/*.ipa
