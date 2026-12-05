@@ -48,7 +48,7 @@ class Article {
     required this.commentsCount,
   });
 
-  factory Article.fromBloggerJson(Map<String, dynamic> entry) {
+  factory Article.fromBloggerJson(Map entry) {
     final idNode = entry['id'];
     final idRaw = idNode is Map ? (idNode['\$t'] ?? '').toString() : '';
     final postMatch = RegExp(r'post-(\d+)').firstMatch(idRaw);
@@ -60,14 +60,14 @@ class Article {
 
     final contentNode = entry['content'];
     final summaryNode = entry['summary'];
-    String rawHtml = '';
+    var rawHtml = '';
     if (contentNode is Map && contentNode['\$t'] != null) {
       rawHtml = contentNode['\$t'].toString();
     } else if (summaryNode is Map && summaryNode['\$t'] != null) {
       rawHtml = summaryNode['\$t'].toString();
     }
 
-    String link = kSiteUrl;
+    var link = kSiteUrl;
     final links = entry['link'];
     if (links is List) {
       for (final l in links) {
@@ -78,7 +78,7 @@ class Article {
       }
     }
 
-    String img = '';
+    var img = '';
     final thumbNode = entry['media\$thumbnail'];
     if (thumbNode is Map && thumbNode['url'] != null) {
       img = thumbNode['url'].toString();
@@ -98,18 +98,30 @@ class Article {
           .replaceAll('/w72-h72-p-k-no-nu/', '/s1600/');
     }
 
-    String category = 'أنمي';
+    var category = 'أنمي';
     final cats = entry['category'];
     if (cats is List) {
-      final terms = cats
-          .whereType()
-          .map((c) => (c['term'] ?? '').toString())
-          .where((t) => t.isNotEmpty)
-          .toList();
-      category = terms.firstWhere(
-        (t) => kOfficialCategories.contains(t) && t != 'الكل',
-        orElse: () => terms.isNotEmpty ? terms.first : 'أنمي',
-      );
+      final terms = [];
+      for (final c in cats) {
+        if (c is Map && c['term'] != null) {
+          final termStr = c['term'].toString();
+          if (termStr.isNotEmpty) {
+            terms.add(termStr);
+          }
+        }
+      }
+      var foundOfficial = '';
+      for (final t in terms) {
+        if (kOfficialCategories.contains(t) && t != 'الكل') {
+          foundOfficial = t.toString();
+          break;
+        }
+      }
+      if (foundOfficial.isNotEmpty) {
+        category = foundOfficial;
+      } else if (terms.isNotEmpty) {
+        category = terms.first.toString();
+      }
     }
 
     final pubNode = entry['published'];
@@ -151,7 +163,7 @@ class Article {
         'commentsCount': commentsCount,
       };
 
-  factory Article.fromMap(Map<String, dynamic> m) => Article(
+  factory Article.fromMap(Map m) => Article(
         id: (m['id'] ?? '').toString(),
         title: (m['title'] ?? '').toString(),
         url: (m['url'] ?? kSiteUrl).toString(),
@@ -267,7 +279,10 @@ class _HomeScreenState extends State<HomeScreen> {
       if (rawCache.isNotEmpty && _selectedCategory == 'الكل') {
         final restored = <Article>[];
         for (final item in rawCache) {
-          restored.add(Article.fromMap(jsonDecode(item) as Map<String, dynamic>));
+          final decoded = jsonDecode(item);
+          if (decoded is Map) {
+            restored.add(Article.fromMap(decoded));
+          }
         }
         if (restored.isNotEmpty && mounted) {
           setState(() {
@@ -296,10 +311,12 @@ class _HomeScreenState extends State<HomeScreen> {
     final cached = <Article>[];
     for (final item in list) {
       try {
-        final decoded = jsonDecode(item) as Map<String, dynamic>;
-        final art = Article.fromMap(decoded);
-        ids.add(art.id);
-        cached.add(art);
+        final decoded = jsonDecode(item);
+        if (decoded is Map) {
+          final art = Article.fromMap(decoded);
+          ids.add(art.id);
+          cached.add(art);
+        }
       } catch (_) {}
     }
     if (mounted) {
@@ -348,15 +365,17 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final resp = await http.get(uri).timeout(const Duration(seconds: 15));
       if (resp.statusCode == 200) {
-        final data = jsonDecode(resp.body) as Map<String, dynamic>;
-        final feedNode = data['feed'];
+        final data = jsonDecode(resp.body);
+        final feedNode = data is Map ? data['feed'] : null;
         final rawEntries = (feedNode is Map && feedNode['entry'] is List)
             ? feedNode['entry'] as List
-            : <dynamic>[];
-        final parsed = rawEntries
-            .whereType>()
-            .map(Article.fromBloggerJson)
-            .toList();
+            : [];
+        final parsed = <Article>[];
+        for (final entry in rawEntries) {
+          if (entry is Map) {
+            parsed.add(Article.fromBloggerJson(entry));
+          }
+        }
 
         setState(() {
           if (reset) _articles.clear();
@@ -621,7 +640,7 @@ class ArticleDetailScreen extends StatefulWidget {
 
 class _ArticleDetailScreenState extends State<ArticleDetailScreen> {
   late bool _isSaved;
-  List> _comments = [];
+  var _comments = [];
   bool _loadingComments = true;
 
   @override
@@ -647,18 +666,19 @@ class _ArticleDetailScreenState extends State<ArticleDetailScreen> {
     try {
       final resp = await http.get(uri).timeout(const Duration(seconds: 12));
       if (resp.statusCode == 200) {
-        final data = jsonDecode(resp.body) as Map<String, dynamic>;
-        final feedNode = data['feed'];
+        final data = jsonDecode(resp.body);
+        final feedNode = data is Map ? data['feed'] : null;
         final raw = (feedNode is Map && feedNode['entry'] is List)
             ? feedNode['entry'] as List
-            : <dynamic>[];
-        final parsed = >[];
+            : [];
+        final parsed = [];
         for (final c in raw) {
           if (c is Map) {
-            String author = 'زائر';
+            var author = 'زائر';
             final authorList = c['author'];
             if (authorList is List && authorList.isNotEmpty && authorList.first is Map) {
-              final nameNode = (authorList.first as Map)['name'];
+              final firstAuthor = authorList.first as Map;
+              final nameNode = firstAuthor['name'];
               if (nameNode is Map && nameNode['\$t'] != null) {
                 author = nameNode['\$t'].toString();
               }
@@ -744,8 +764,8 @@ class _ArticleDetailScreenState extends State<ArticleDetailScreen> {
               (c) => Card(
                 margin: const EdgeInsets.only(bottom: 8),
                 child: ListTile(
-                  title: Text(c['author'] ?? 'زائر', style: const TextStyle(fontWeight: FontWeight.bold)),
-                  subtitle: Text(c['body'] ?? ''),
+                  title: Text((c['author'] ?? 'زائر').toString(), style: const TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: Text((c['body'] ?? '').toString()),
                 ),
               ),
             ),
