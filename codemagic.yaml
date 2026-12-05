@@ -50,7 +50,7 @@ workflows:
         script: flutter build appbundle --release
       - name: Build iOS IPA (unsigned archive for App Store Connect / TestFlight)
         script: flutter build ipa --release --no-codesign
-    artifacts:
+    artifacts: Generate Android and iOS platform files in Codemagic
       - build/app/outputs/flutter-apk/*.apk
       - build/app/outputs/bundle/release/*.aab
       - build/ios/ipa/*.ipa
