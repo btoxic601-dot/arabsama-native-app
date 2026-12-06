@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:flutter_html/flutter_html.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:http/http.dart' as http;
 import 'package:share_plus/share_plus.dart';
@@ -57,6 +56,27 @@ const List<CategorySpec> kCategorySpecs = [
     Color(0xFF2948FF),
   ]),
 ];
+
+String _htmlToPlainText(String html) {
+  var text = html
+      .replaceAll(RegExp(r'<style[^>]*>.*?</style>', caseSensitive: false, dotAll: true), '')
+      .replaceAll(RegExp(r'<script[^>]*>.*?</script>', caseSensitive: false, dotAll: true), '')
+      .replaceAll(RegExp(r'</(p|div|h1|h2|h3|h4|li|tr|blockquote)>', caseSensitive: false), '\n\n')
+      .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+      .replaceAll(RegExp(r'<[^>]+>'), '');
+
+  text = text
+      .replaceAll('&nbsp;', ' ')
+      .replaceAll('&amp;', '&')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&#39;', "'")
+      .replaceAll('&rarr;', '←')
+      .replaceAll('&larr;', '→');
+
+  return text.replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
+}
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -684,7 +704,24 @@ class _HomeScreenState extends State<_HomeScreen> {
                         appBar: AppBar(title: Text(page.title)),
                         body: SingleChildScrollView(
                           padding: const EdgeInsets.all(16),
-                          child: Html(data: page.html),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                _htmlToPlainText(page.html),
+                                style: const TextStyle(fontSize: 16, height: 1.75),
+                              ),
+                              const SizedBox(height: 20),
+                              OutlinedButton.icon(
+                                onPressed: () => launchUrl(
+                                  Uri.parse(page.url),
+                                  mode: LaunchMode.externalApplication,
+                                ),
+                                icon: const Icon(Icons.open_in_browser_rounded),
+                                label: const Text('عرض الصفحة كاملة في المتصفح'),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -990,18 +1027,25 @@ class _ArticleDetailScreen extends StatelessWidget {
     required this.slotUnits,
   });
 
-  List<String> _splitHtmlAfterThirdParagraph(String html) {
-    final matches = RegExp(r'</p>', caseSensitive: false).allMatches(html).toList();
-    if (matches.length >= 3) {
-      final idx = matches[2].end;
-      return [html.substring(0, idx), html.substring(idx)];
+  List<String> _splitParagraphsForMidAd(String plainText) {
+    final paras = plainText
+        .split('\n\n')
+        .map((p) => p.trim())
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (paras.length >= 4) {
+      return [
+        paras.sublist(0, 3).join('\n\n'),
+        paras.sublist(3).join('\n\n'),
+      ];
     }
-    return [html, ''];
+    return [plainText, ''];
   }
 
   @override
   Widget build(BuildContext context) {
-    final parts = _splitHtmlAfterThirdParagraph(article.contentHtml);
+    final plainText = _htmlToPlainText(article.contentHtml);
+    final parts = _splitParagraphsForMidAd(plainText);
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -1063,13 +1107,23 @@ class _ArticleDetailScreen extends StatelessWidget {
                   adUnitId: slotUnits['article_top'] ?? kTestBannerAdUnitId,
                   size: AdSize.banner,
                 ),
-              Html(data: parts[0]),
+              const SizedBox(height: 10),
+              Text(
+                parts[0],
+                style: const TextStyle(fontSize: 16.5, height: 1.75),
+              ),
               if (parts[1].isNotEmpty && (slotEnabled['article_mid'] ?? true))
                 _InlineBannerAd(
                   adUnitId: slotUnits['article_mid'] ?? kTestBannerAdUnitId,
                   size: AdSize.mediumRectangle,
                 ),
-              if (parts[1].isNotEmpty) Html(data: parts[1]),
+              if (parts[1].isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  parts[1],
+                  style: const TextStyle(fontSize: 16.5, height: 1.75),
+                ),
+              ],
               if (slotEnabled['article_bottom'] ?? true)
                 _InlineBannerAd(
                   adUnitId: slotUnits['article_bottom'] ?? kTestBannerAdUnitId,
