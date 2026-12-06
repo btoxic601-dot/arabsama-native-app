@@ -38,6 +38,17 @@ jobs:
           if [ -f source_repo/ios/Runner/Info.plist ]; then
             cp source_repo/ios/Runner/Info.plist arabsama_build/ios/Runner/Info.plist
           fi
+          python3 -c '
+          from pathlib import Path
+          p = Path("arabsama_build/android/app/build.gradle.kts")
+          text = p.read_text()
+          if "ndkVersion" in text:
+              import re
+              text = re.sub(r"ndkVersion\s*=.*", "ndkVersion = \"27.0.12077973\"", text)
+          else:
+              text = text.replace("android {", "android {\n    ndkVersion = \"27.0.12077973\"", 1)
+          p.write_text(text)
+          '
 
       - name: Get packages
         working-directory: arabsama_build
