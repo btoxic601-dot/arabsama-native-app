@@ -1,51 +1,47 @@
 workflows:
-  android-and-ios-build:
-    name: ArabSama Native Android & iOS Build
+  arabsama-android-release:
+    name: ArabSama Android Build
+    max_build_duration: 60
     environment:
-      flutter: stable
-      xcode: latest
+      flutter: 3.29.3
+      java: 17
     scripts:
-      - name: Ensure Android and iOS platform folders exist
-        script: flutter create --platforms=android,ios --org org.arabsama --project-name arabsama_native .
-      - name: Configure Android manifest
+      - name: Generate clean Flutter scaffold and configure RTL + AdMob
         script: |
-          cat << 'EOF' > android/app/src/main/AndroidManifest.xml
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.INTERNET" />
-              <application
-                  android:label="ArabSama.org"
-                  android:name="${applicationName}"
-                  android:icon="@mipmap/ic_launcher"
-                  android:allowBackup="true"
-                  android:supportsRtl="true">
-                  <activity
-                      android:name=".MainActivity"
-                      android:exported="true"
-                      android:launchMode="singleTop"
-                      android:theme="@style/LaunchTheme"
-                      android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
-                      android:hardwareAccelerated="true"
-                      android:windowSoftInputMode="adjustResize">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
-                      </intent-filter>
-                  </activity>
-                  <meta-data
-                      android:name="flutterEmbedding"
-                      android:value="2" />
-              </application>
-          </manifest>
-          EOF
-      - name: Get Flutter dependencies
+          flutter create --platforms=android,ios --org org.arabsama .
+          python3 -c '
+          from pathlib import Path
+          import re
+
+          # 1. Set NDK 27 in build.gradle.kts
+          gradle = Path("android/app/build.gradle.kts")
+          if gradle.exists():
+              t = gradle.read_text()
+              if "ndkVersion" in t:
+                  t = re.sub(r"ndkVersion\s*=.*", "ndkVersion = \"27.0.12077973\"", t)
+              else:
+                  t = t.replace("android {", "android {\n    ndkVersion = \"27.0.12077973\"", 1)
+              gradle.write_text(t)
+
+          # 2. Configure AndroidManifest.xml with RTL, Internet, App Label, and AdMob App ID
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          if manifest.exists():
+              m = manifest.read_text()
+              if "android.permission.INTERNET" not in m:
+                  m = m.replace("<application", "<uses-permission android:name=\"android.permission.INTERNET\" />\n    <application", 1)
+              m = re.sub(r"android:label=\"[^\"]*\"", "android:label=\"عرب سما\"", m, count=1)
+              if "android:supportsRtl" not in m:
+                  m = m.replace("<application", "<application android:supportsRtl=\"true\"", 1)
+              if "com.google.android.gms.ads.APPLICATION_ID" not in m:
+                  ad_meta = """        <meta-data
+                      android:name="com.google.android.gms.ads.APPLICATION_ID"
+                      android:value="ca-app-pub-3940256099942544~3347511713" />"""
+                  m = m.replace("</application>", ad_meta + "\n    </application>", 1)
+              manifest.write_text(m)
+          '
+      - name: Get Flutter packages
         script: flutter pub get
-      - name: Build Android APK
+      - name: Build release APK
         script: flutter build apk --release
-      - name: Build Android App Bundle (Google Play)
-        script: flutter build appbundle --release
-      - name: Build iOS IPA (unsigned archive for App Store Connect / TestFlight)
-        script: flutter build ipa --release --no-codesign
     artifacts:
-      - build/app/outputs/flutter-apk/*.apk
-      - build/app/outputs/bundle/release/*.aab
-      - build/ios/ipa/*.ipa
+      - build/**/outputs/**/*.apk
