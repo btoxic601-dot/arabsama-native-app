@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
@@ -8,15 +7,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 const String kSiteUrl = 'https://www.arabsama.org';
-const String kCacheArticlesKey = 'arabsama_cached_articles_v4';
-const String kSavedArticlesKey = 'arabsama_saved_articles_v4';
-const String kCustomPostsKey = 'arabsama_custom_posts_v4';
-const String kCustomPagesKey = 'arabsama_custom_pages_v4';
-const String kViewsMapKey = 'arabsama_post_views_v4';
-const String kLikesMapKey = 'arabsama_post_likes_v4';
-const String kCommentsMapKey = 'arabsama_post_comments_v4';
-const String kThemeModeKey = 'arabsama_theme_mode_v4';
-const String kAdminConfigKey = 'arabsama_admin_config_v4';
+const String kBackendBaseUrl = 'https://arabsama.great-site.net';
+const String kRemoteConfigUrl = '$kBackendBaseUrl/config.json';
+
+const String kCacheArticlesKey = 'arabsama_reader_cache_v1';
+const String kSavedArticlesKey = 'arabsama_reader_saved_v1';
+const String kThemeModeKey = 'arabsama_reader_theme_v1';
 const String kTestBannerAdUnitId = 'ca-app-pub-3940256099942544/6300978111';
 
 const Color kNewsCoral = Color(0xFFE5391A);
@@ -30,24 +26,6 @@ class CategorySpec {
   final List<Color> gradient;
 
   const CategorySpec(this.name, this.subtitle, this.badgeColor, this.gradient);
-
-  Map<String, dynamic> toJson() => {
-        'name': name,
-        'subtitle': subtitle,
-        'badgeColor': badgeColor.toARGB32(),
-        'color': gradient.first.toARGB32(),
-        'color2': gradient.last.toARGB32(),
-      };
-
-  factory CategorySpec.fromJson(Map<String, dynamic> json) => CategorySpec(
-        json['name']?.toString() ?? 'منوعات',
-        json['subtitle']?.toString() ?? 'مقالات وتقارير',
-        Color(json['badgeColor'] as int? ?? 0xFFE5391A),
-        [
-          Color(json['color'] as int? ?? 0xFFE5391A),
-          Color(json['color2'] as int? ?? 0xFF19223C),
-        ],
-      );
 }
 
 const List<CategorySpec> kDefaultCategories = [
@@ -134,9 +112,17 @@ String _arabicDateToday() {
   return '${days[now.weekday - 1]}، ${now.day} ${months[now.month - 1]} ${now.year}';
 }
 
+Color _parseHexColor(String? hex, Color fallback) {
+  if (hex == null || hex.trim().isEmpty) return fallback;
+  final clean = hex.trim().replaceFirst('#', '');
+  final full = clean.length == 6 ? 'FF$clean' : clean;
+  final val = int.tryParse(full, radix: 16);
+  return val != null ? Color(val) : fallback;
+}
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const ArabSamaApp());
+  runApp(const ArabSamaReaderApp());
 }
 
 class ArabSamaArticle {
@@ -163,7 +149,7 @@ class ArabSamaArticle {
     required this.author,
     required this.category,
     this.tags = const [],
-    this.baseViews = 180,
+    this.baseViews = 120,
   });
 
   Map<String, dynamic> toJson() => {
@@ -193,7 +179,7 @@ class ArabSamaArticle {
         tags: ((json['tags'] as List<dynamic>?) ?? [])
             .map((e) => e.toString())
             .toList(),
-        baseViews: json['baseViews'] as int? ?? 180,
+        baseViews: json['baseViews'] as int? ?? 120,
       );
 }
 
@@ -209,38 +195,42 @@ class ArabSamaSitePage {
     required this.html,
     this.updated = '',
   });
+}
 
-  Map<String, dynamic> toJson() => {
-        'title': title,
-        'url': url,
-        'html': html,
-        'updated': updated,
-      };
+class ArticleCommentItem {
+  final String author;
+  final String text;
+  final String date;
 
-  factory ArabSamaSitePage.fromJson(Map<String, dynamic> json) => ArabSamaSitePage(
-        title: json['title']?.toString() ?? '',
-        url: json['url']?.toString() ?? kSiteUrl,
-        html: json['html']?.toString() ?? '',
-        updated: json['updated']?.toString() ?? '',
+  const ArticleCommentItem({
+    required this.author,
+    required this.text,
+    required this.date,
+  });
+
+  factory ArticleCommentItem.fromJson(Map<String, dynamic> json) =>
+      ArticleCommentItem(
+        author: json['author']?.toString() ?? 'قارئ',
+        text: json['text']?.toString() ?? '',
+        date: json['date']?.toString() ?? '',
       );
 }
 
-class ArabSamaApp extends StatefulWidget {
-  const ArabSamaApp({super.key});
+class ArabSamaReaderApp extends StatefulWidget {
+  const ArabSamaReaderApp({super.key});
 
   @override
-  State<ArabSamaApp> createState() => _ArabSamaAppState();
+  State<ArabSamaReaderApp> createState() => _ArabSamaReaderAppState();
 }
 
-class _ArabSamaAppState extends State<ArabSamaApp> {
+class _ArabSamaReaderAppState extends State<ArabSamaReaderApp> {
   ThemeMode _themeMode = ThemeMode.light;
-  Color _accentColor = kNewsCoral;
 
   @override
   void initState() {
     super.initState();
     _initAdsSafely();
-    _loadAppPreferences();
+    _loadSavedTheme();
   }
 
   Future<void> _initAdsSafely() async {
@@ -249,24 +239,13 @@ class _ArabSamaAppState extends State<ArabSamaApp> {
     } catch (_) {}
   }
 
-  Future<void> _loadAppPreferences() async {
+  Future<void> _loadSavedTheme() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final savedTheme = prefs.getString(kThemeModeKey);
-      final adminRaw = prefs.getString(kAdminConfigKey);
-      Color? nextColor;
-      if (adminRaw != null && adminRaw.isNotEmpty) {
-        final cfg = jsonDecode(adminRaw) as Map<String, dynamic>;
-        if (cfg['accentColor'] is int) {
-          nextColor = Color(cfg['accentColor'] as int);
-        }
-      }
+      final saved = prefs.getString(kThemeModeKey);
       if (!mounted) return;
-      setState(() {
-        if (savedTheme == 'dark') _themeMode = ThemeMode.dark;
-        if (savedTheme == 'light') _themeMode = ThemeMode.light;
-        if (nextColor != null) _accentColor = nextColor;
-      });
+      if (saved == 'dark') setState(() => _themeMode = ThemeMode.dark);
+      if (saved == 'light') setState(() => _themeMode = ThemeMode.light);
     } catch (_) {}
   }
 
@@ -279,10 +258,6 @@ class _ArabSamaAppState extends State<ArabSamaApp> {
     } catch (_) {}
   }
 
-  void _updateAccentColor(Color color) {
-    setState(() => _accentColor = color);
-  }
-
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
@@ -291,50 +266,44 @@ class _ArabSamaAppState extends State<ArabSamaApp> {
       themeMode: _themeMode,
       theme: ThemeData(
         useMaterial3: true,
-        colorSchemeSeed: _accentColor,
+        colorSchemeSeed: kNewsCoral,
         scaffoldBackgroundColor: Colors.white,
         brightness: Brightness.light,
       ),
       darkTheme: ThemeData(
         useMaterial3: true,
-        colorSchemeSeed: _accentColor,
+        colorSchemeSeed: kNewsCoral,
         scaffoldBackgroundColor: const Color(0xFF10141F),
         brightness: Brightness.dark,
       ),
-      home: _News10HomeScreen(
+      home: _ReaderHomeScreen(
         isDark: _themeMode == ThemeMode.dark,
         onToggleTheme: _toggleTheme,
-        accentColor: _accentColor,
-        onAccentColorChanged: _updateAccentColor,
       ),
     );
   }
 }
 
-class _News10HomeScreen extends StatefulWidget {
+class _ReaderHomeScreen extends StatefulWidget {
   final bool isDark;
   final VoidCallback onToggleTheme;
-  final Color accentColor;
-  final ValueChanged<Color> onAccentColorChanged;
 
-  const _News10HomeScreen({
+  const _ReaderHomeScreen({
     required this.isDark,
     required this.onToggleTheme,
-    required this.accentColor,
-    required this.onAccentColorChanged,
   });
 
   @override
-  State<_News10HomeScreen> createState() => _News10HomeScreenState();
+  State<_ReaderHomeScreen> createState() => _ReaderHomeScreenState();
 }
 
-class _News10HomeScreenState extends State<_News10HomeScreen> {
+class _ReaderHomeScreenState extends State<_ReaderHomeScreen> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final PageController _editorialController = PageController();
 
   // 0: الرئيسية | 1: الأقسام | 2: الرائج | 3: الصفحات | 4: المحفوظات
   int _bottomIndex = 0;
-  int _feedFilterTab = 0; // 0: الأحدث | 1: الأكثر مشاهدة | 2: المميزة
+  int _feedFilterTab = 0;
   int _editorialPage = 0;
   String? _activeCategoryFilter;
   String _searchQuery = '';
@@ -342,20 +311,21 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
 
   String _appTitle = 'عرب سما';
   String _appSubtitle = 'بوابة الأنمي والمانجا والثقافة اليابانية';
+  Color _accentColor = kNewsCoral;
   bool _showDates = true;
   bool _showViews = true;
+  bool _bannerActive = false;
+  String _bannerText = '';
   int _maxResults = 16;
 
   List<CategorySpec> _categories = List.of(kDefaultCategories);
   List<ArabSamaArticle> _feedArticles = [];
-  List<ArabSamaArticle> _customPosts = [];
+  List<ArabSamaArticle> _remoteCustomPosts = [];
   List<ArabSamaArticle> _savedArticles = [];
   List<ArabSamaSitePage> _sitePages = [];
-  List<ArabSamaSitePage> _customPages = [];
 
-  Map<String, int> _viewsByKey = {};
-  Map<String, int> _likesByKey = {};
-  Map<String, List<String>> _commentsByKey = {};
+  Map<String, int> _viewsByPost = {};
+  Map<String, int> _likesByPost = {};
 
   int _startIndex = 1;
   bool _isLoading = false;
@@ -382,10 +352,7 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
   @override
   void initState() {
     super.initState();
-    _loadLocalData().then((_) {
-      _fetchArticles(reset: true);
-      _fetchSitePages();
-    });
+    _initReaderData();
   }
 
   @override
@@ -394,196 +361,228 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
     super.dispose();
   }
 
-  String _articleKey(ArabSamaArticle a) => a.id.isNotEmpty ? a.id : a.url;
-
-  int _viewsForArticle(ArabSamaArticle a) {
-    final key = _articleKey(a);
-    final seed = a.baseViews + (key.hashCode.abs() % 650);
-    return _viewsByKey[key] ?? seed;
+  Future<void> _initReaderData() async {
+    await _loadCachedArticles();
+    await _fetchRemoteConfig();
+    await _fetchSharedCounters();
+    await _fetchArticles(reset: true);
+    await _fetchSitePages();
   }
 
-  int _likesForArticle(ArabSamaArticle a) {
-    final key = _articleKey(a);
-    final seed = 24 + (key.hashCode.abs() % 180);
-    return _likesByKey[key] ?? seed;
-  }
-
-  List<String> _commentsForArticle(ArabSamaArticle a) {
-    return _commentsByKey[_articleKey(a)] ?? const [];
-  }
-
-  Future<void> _incrementViews(ArabSamaArticle a) async {
-    final key = _articleKey(a);
-    final next = _viewsForArticle(a) + 1;
-    setState(() => _viewsByKey[key] = next);
+  Future<void> _loadCachedArticles() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(kViewsMapKey, jsonEncode(_viewsByKey));
-    } catch (_) {}
-  }
-
-  Future<void> _incrementLikes(ArabSamaArticle a) async {
-    final key = _articleKey(a);
-    final next = _likesForArticle(a) + 1;
-    setState(() => _likesByKey[key] = next);
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(kLikesMapKey, jsonEncode(_likesByKey));
-    } catch (_) {}
-  }
-
-  Future<void> _addComment(ArabSamaArticle a, String comment) async {
-    final clean = comment.trim();
-    if (clean.isEmpty) return;
-    final key = _articleKey(a);
-    final updatedList = [..._commentsForArticle(a), clean];
-    setState(() => _commentsByKey[key] = updatedList);
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(kCommentsMapKey, jsonEncode(_commentsByKey));
-    } catch (_) {}
-  }
-
-  Future<void> _loadLocalData() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-
-      final viewsRaw = prefs.getString(kViewsMapKey);
-      if (viewsRaw != null && viewsRaw.isNotEmpty) {
-        final decoded = jsonDecode(viewsRaw) as Map<String, dynamic>;
-        _viewsByKey = decoded.map((k, v) => MapEntry(k, (v as num).toInt()));
-      }
-
-      final likesRaw = prefs.getString(kLikesMapKey);
-      if (likesRaw != null && likesRaw.isNotEmpty) {
-        final decoded = jsonDecode(likesRaw) as Map<String, dynamic>;
-        _likesByKey = decoded.map((k, v) => MapEntry(k, (v as num).toInt()));
-      }
-
-      final commentsRaw = prefs.getString(kCommentsMapKey);
-      if (commentsRaw != null && commentsRaw.isNotEmpty) {
-        final decoded = jsonDecode(commentsRaw) as Map<String, dynamic>;
-        _commentsByKey = decoded.map(
-          (k, v) => MapEntry(k, (v as List<dynamic>).map((e) => e.toString()).toList()),
-        );
-      }
-
       final savedRaw = prefs.getString(kSavedArticlesKey);
       if (savedRaw != null && savedRaw.isNotEmpty) {
         _savedArticles = (jsonDecode(savedRaw) as List<dynamic>)
             .map((e) => ArabSamaArticle.fromJson(e as Map<String, dynamic>))
             .toList();
       }
-
-      final customPostsRaw = prefs.getString(kCustomPostsKey);
-      if (customPostsRaw != null && customPostsRaw.isNotEmpty) {
-        _customPosts = (jsonDecode(customPostsRaw) as List<dynamic>)
-            .map((e) => ArabSamaArticle.fromJson(e as Map<String, dynamic>))
-            .toList();
-      }
-
-      final customPagesRaw = prefs.getString(kCustomPagesKey);
-      if (customPagesRaw != null && customPagesRaw.isNotEmpty) {
-        _customPages = (jsonDecode(customPagesRaw) as List<dynamic>)
-            .map((e) => ArabSamaSitePage.fromJson(e as Map<String, dynamic>))
-            .toList();
-      }
-
       final cacheRaw = prefs.getString(kCacheArticlesKey);
       if (cacheRaw != null && cacheRaw.isNotEmpty && _feedArticles.isEmpty) {
         _feedArticles = (jsonDecode(cacheRaw) as List<dynamic>)
             .map((e) => ArabSamaArticle.fromJson(e as Map<String, dynamic>))
             .toList();
       }
-
-      final adminRaw = prefs.getString(kAdminConfigKey);
-      if (adminRaw != null && adminRaw.isNotEmpty) {
-        _applyAdminConfigJson(jsonDecode(adminRaw) as Map<String, dynamic>, save: false);
-      }
-
       if (mounted) setState(() {});
     } catch (_) {}
   }
 
-  Future<void> _applyAdminConfigJson(Map<String, dynamic> cfg, {bool save = true}) async {
-    _appTitle = cfg['appTitle']?.toString().trim().isNotEmpty == true
-        ? cfg['appTitle'].toString().trim()
-        : 'عرب سما';
-    _appSubtitle = cfg['appSubtitle']?.toString().trim().isNotEmpty == true
-        ? cfg['appSubtitle'].toString().trim()
-        : 'بوابة الأنمي والمانجا والثقافة اليابانية';
-    _showDates = cfg['showDates'] as bool? ?? true;
-    _showViews = cfg['showViews'] as bool? ?? true;
-    final maxR = cfg['maxResults'] as int? ?? 16;
-    _maxResults = maxR.clamp(6, 30);
+  Future<void> _fetchRemoteConfig() async {
+    try {
+      final uri = Uri.parse(
+        '$kRemoteConfigUrl?t=${DateTime.now().millisecondsSinceEpoch}',
+      );
+      final res = await http.get(uri).timeout(const Duration(seconds: 8));
+      if (res.statusCode != 200) return;
+      final cfg = jsonDecode(res.body) as Map<String, dynamic>;
 
-    if (cfg['accentColor'] is int) {
-      widget.onAccentColorChanged(Color(cfg['accentColor'] as int));
-    }
+      final title = cfg['appTitle']?.toString().trim();
+      final subtitle = cfg['appSubtitle']?.toString().trim();
+      final color = _parseHexColor(cfg['accentColor']?.toString(), kNewsCoral);
+      final maxR = (cfg['maxResults'] as num?)?.toInt() ?? 16;
 
-    final slots = (cfg['slots'] as Map<String, dynamic>?) ?? {};
-    for (final key in _slotEnabled.keys) {
-      final item = slots[key] as Map<String, dynamic>?;
-      if (item != null) {
-        _slotEnabled[key] = item['enabled'] as bool? ?? true;
-        final unit = item['adUnitId']?.toString().trim() ?? '';
-        if (unit.isNotEmpty) _slotUnits[key] = unit;
-      }
-    }
-
-    final catsJson = cfg['categories'] as List<dynamic>?;
-    if (catsJson != null && catsJson.isNotEmpty) {
-      _categories = catsJson
-          .map((e) => CategorySpec.fromJson(e as Map<String, dynamic>))
+      final catNames = ((cfg['categories'] as List<dynamic>?) ?? [])
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
           .toList();
-    }
+
+      List<CategorySpec> nextCats = _categories;
+      if (catNames.isNotEmpty) {
+        nextCats = List.generate(catNames.length, (i) {
+          final base = kDefaultCategories[i % kDefaultCategories.length];
+          return CategorySpec(
+            catNames[i],
+            base.subtitle,
+            base.badgeColor,
+            base.gradient,
+          );
+        });
+      }
+
+      final slots = (cfg['slots'] as Map<String, dynamic>?) ?? {};
+      for (final key in _slotEnabled.keys) {
+        final item = slots[key] as Map<String, dynamic>?;
+        if (item != null) {
+          _slotEnabled[key] = item['enabled'] as bool? ?? true;
+          final unit = item['adUnitId']?.toString().trim() ?? '';
+          if (unit.isNotEmpty) _slotUnits[key] = unit;
+        }
+      }
+
+      final customList = ((cfg['customPosts'] as List<dynamic>?) ?? [])
+          .map((e) => ArabSamaArticle.fromJson(e as Map<String, dynamic>))
+          .toList();
+
+      if (!mounted) return;
+      setState(() {
+        if (title != null && title.isNotEmpty) _appTitle = title;
+        if (subtitle != null && subtitle.isNotEmpty) _appSubtitle = subtitle;
+        _accentColor = color;
+        _maxResults = maxR.clamp(6, 30);
+        _showDates = cfg['showDates'] as bool? ?? true;
+        _showViews = cfg['showViews'] as bool? ?? true;
+        _bannerActive = cfg['bannerActive'] as bool? ?? false;
+        _bannerText = cfg['bannerText']?.toString().trim() ?? '';
+        _categories = nextCats;
+        _remoteCustomPosts = customList;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _fetchSharedCounters() async {
+    try {
+      final vUri = Uri.parse(
+        '$kBackendBaseUrl/views.php?t=${DateTime.now().millisecondsSinceEpoch}',
+      );
+      final vRes = await http.get(vUri).timeout(const Duration(seconds: 8));
+      if (vRes.statusCode == 200) {
+        final vBody = jsonDecode(vRes.body) as Map<String, dynamic>;
+        final rawViews = (vBody['views'] as Map<String, dynamic>?) ?? {};
+        _viewsByPost = rawViews.map(
+          (k, v) => MapEntry(k, (v as num?)?.toInt() ?? 0),
+        );
+      }
+    } catch (_) {}
+
+    try {
+      final lUri = Uri.parse(
+        '$kBackendBaseUrl/likes.php?t=${DateTime.now().millisecondsSinceEpoch}',
+      );
+      final lRes = await http.get(lUri).timeout(const Duration(seconds: 8));
+      if (lRes.statusCode == 200) {
+        final lBody = jsonDecode(lRes.body) as Map<String, dynamic>;
+        final rawLikes = (lBody['likes'] as Map<String, dynamic>?) ?? {};
+        _likesByPost = rawLikes.map(
+          (k, v) => MapEntry(k, (v as num?)?.toInt() ?? 0),
+        );
+      }
+    } catch (_) {}
 
     if (mounted) setState(() {});
-    if (save) await _saveAdminConfig();
   }
 
-  Map<String, dynamic> _exportAdminConfigJson() => {
-        'appTitle': _appTitle,
-        'appSubtitle': _appSubtitle,
-        'accentColor': widget.accentColor.toARGB32(),
-        'showDates': _showDates,
-        'showViews': _showViews,
-        'maxResults': _maxResults,
-        'slots': {
-          for (final key in _slotEnabled.keys)
-            key: {
-              'enabled': _slotEnabled[key] ?? true,
-              'adUnitId': _slotUnits[key] ?? kTestBannerAdUnitId,
-            }
-        },
-        'categories': _categories.map((c) => c.toJson()).toList(),
-      };
+  String _postKey(ArabSamaArticle a) => a.id.isNotEmpty ? a.id : a.url;
 
-  Future<void> _saveAdminConfig() async {
+  int _viewsForArticle(ArabSamaArticle a) {
+    final key = _postKey(a);
+    return _viewsByPost[key] ?? a.baseViews;
+  }
+
+  int _likesForArticle(ArabSamaArticle a) {
+    final key = _postKey(a);
+    return _likesByPost[key] ?? 0;
+  }
+
+  Future<void> _recordViewOnServer(ArabSamaArticle a) async {
+    final key = _postKey(a);
+    setState(() => _viewsByPost[key] = _viewsForArticle(a) + 1);
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(kAdminConfigKey, jsonEncode(_exportAdminConfigJson()));
+      final res = await http
+          .post(
+            Uri.parse('$kBackendBaseUrl/views.php'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'postId': key}),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200) {
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        final rawViews = (body['views'] as Map<String, dynamic>?) ?? {};
+        if (rawViews[key] != null && mounted) {
+          setState(() => _viewsByPost[key] = (rawViews[key] as num).toInt());
+        }
+      }
     } catch (_) {}
   }
 
-  Future<void> _saveCustomPosts() async {
+  Future<int> _recordLikeOnServer(ArabSamaArticle a) async {
+    final key = _postKey(a);
+    final next = _likesForArticle(a) + 1;
+    setState(() => _likesByPost[key] = next);
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
-        kCustomPostsKey,
-        jsonEncode(_customPosts.map((e) => e.toJson()).toList()),
+      final res = await http
+          .post(
+            Uri.parse('$kBackendBaseUrl/likes.php'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'postId': key}),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200) {
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        final rawLikes = (body['likes'] as Map<String, dynamic>?) ?? {};
+        if (rawLikes[key] != null) {
+          final serverVal = (rawLikes[key] as num).toInt();
+          if (mounted) setState(() => _likesByPost[key] = serverVal);
+          return serverVal;
+        }
+      }
+    } catch (_) {}
+    return next;
+  }
+
+  Future<List<ArticleCommentItem>> _fetchCommentsForPost(String postId) async {
+    try {
+      final uri = Uri.parse(
+        '$kBackendBaseUrl/comments.php?postId=${Uri.encodeComponent(postId)}&t=${DateTime.now().millisecondsSinceEpoch}',
       );
+      final res = await http.get(uri).timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200) {
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        final list = (body['comments'] as List<dynamic>?) ?? [];
+        return list
+            .map((e) => ArticleCommentItem.fromJson(e as Map<String, dynamic>))
+            .toList();
+      }
     } catch (_) {}
+    return const [];
   }
 
-  Future<void> _saveCustomPages() async {
+  Future<List<ArticleCommentItem>> _postCommentToServer({
+    required String postId,
+    required String author,
+    required String text,
+  }) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
-        kCustomPagesKey,
-        jsonEncode(_customPages.map((e) => e.toJson()).toList()),
-      );
+      final res = await http
+          .post(
+            Uri.parse('$kBackendBaseUrl/comments.php'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'postId': postId,
+              'author': author.trim().isEmpty ? 'قارئ' : author.trim(),
+              'text': text.trim(),
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200) {
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        final list = (body['comments'] as List<dynamic>?) ?? [];
+        return list
+            .map((e) => ArticleCommentItem.fromJson(e as Map<String, dynamic>))
+            .toList();
+      }
     } catch (_) {}
+    return _fetchCommentsForPost(postId);
   }
 
   Future<void> _toggleBookmark(ArabSamaArticle article) async {
@@ -765,7 +764,7 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
   }
 
   List<ArabSamaArticle> get _combinedArticles {
-    final matchingCustom = _customPosts.where((p) {
+    final matchingCustom = _remoteCustomPosts.where((p) {
       final catOk =
           _activeCategoryFilter == null || p.category == _activeCategoryFilter;
       final q = _searchQuery.trim().toLowerCase();
@@ -783,8 +782,6 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
 
     return [...matchingCustom, ...matchingFeed];
   }
-
-  List<ArabSamaSitePage> get _allPages => [..._customPages, ..._sitePages];
 
   String _formatDateLabel(ArabSamaArticle a) {
     final pub = a.published.isNotEmpty ? a.published : 'غير محدد';
@@ -812,29 +809,33 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
   }
 
   Future<void> _openArticle(ArabSamaArticle article) async {
-    await _incrementViews(article);
+    await _recordViewOnServer(article);
     if (!mounted) return;
     final related = _combinedArticles
-        .where((a) => _articleKey(a) != _articleKey(article))
+        .where((a) => _postKey(a) != _postKey(article))
         .take(3)
         .toList();
 
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => _News10ArticleDetailScreen(
+        builder: (_) => _ReaderArticleDetailScreen(
           article: article,
           relatedArticles: related,
           views: _viewsForArticle(article),
           likes: _likesForArticle(article),
-          comments: _commentsForArticle(article),
           dateLabel: _formatDateLabel(article),
           showViews: _showViews,
           showDates: _showDates,
           isBookmarked: _isBookmarked(article),
-          accentColor: widget.accentColor,
-          onLike: () => _incrementLikes(article),
-          onAddComment: (txt) => _addComment(article, txt),
+          accentColor: _accentColor,
+          onLike: () => _recordLikeOnServer(article),
+          onLoadComments: () => _fetchCommentsForPost(_postKey(article)),
+          onSendComment: (author, text) => _postCommentToServer(
+            postId: _postKey(article),
+            author: author,
+            text: text,
+          ),
           onToggleBookmark: () => _toggleBookmark(article),
           onOpenRelated: _openArticle,
           slotEnabled: _slotEnabled,
@@ -844,89 +845,17 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
     );
   }
 
-  void _openPublisherProfile() {
+  void _openPublisherSummary() {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => _News10PublisherProfileScreen(
-          appTitle: _appTitle,
-          articles: _combinedArticles,
-          viewsForArticle: _viewsForArticle,
-          accentColor: widget.accentColor,
-          onOpenArticle: _openArticle,
-          onOpenControlPanel: _openPcControlPanel,
-        ),
-      ),
-    );
-  }
-
-  void _openPcControlPanel() {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        fullscreenDialog: true,
-        builder: (_) => _PcControlPanelScreen(
+        builder: (_) => _ReaderPublisherScreen(
           appTitle: _appTitle,
           appSubtitle: _appSubtitle,
-          accentColor: widget.accentColor,
-          showDates: _showDates,
-          showViews: _showViews,
-          maxResults: _maxResults,
-          categories: _categories,
-          slotEnabled: _slotEnabled,
-          slotUnits: _slotUnits,
-          customPosts: _customPosts,
-          customPages: _customPages,
-          exportJson: _exportAdminConfigJson,
-          onSaveSettings: ({
-            required String title,
-            required String subtitle,
-            required Color color,
-            required bool dates,
-            required bool views,
-            required int results,
-            required List<CategorySpec> cats,
-            required Map<String, bool> slotsOn,
-            required Map<String, String> slotsIds,
-          }) async {
-            setState(() {
-              _appTitle = title;
-              _appSubtitle = subtitle;
-              _showDates = dates;
-              _showViews = views;
-              _maxResults = results;
-              _categories = cats;
-              _slotEnabled
-                ..clear()
-                ..addAll(slotsOn);
-              _slotUnits
-                ..clear()
-                ..addAll(slotsIds);
-            });
-            widget.onAccentColorChanged(color);
-            await _saveAdminConfig();
-            await _fetchArticles(reset: true);
-          },
-          onAddCustomPost: (post) async {
-            setState(() => _customPosts.insert(0, post));
-            await _saveCustomPosts();
-          },
-          onDeleteCustomPost: (index) async {
-            setState(() => _customPosts.removeAt(index));
-            await _saveCustomPosts();
-          },
-          onAddCustomPage: (page) async {
-            setState(() => _customPages.insert(0, page));
-            await _saveCustomPages();
-          },
-          onDeleteCustomPage: (index) async {
-            setState(() => _customPages.removeAt(index));
-            await _saveCustomPages();
-          },
-          onImportJson: (jsonMap) async {
-            await _applyAdminConfigJson(jsonMap, save: true);
-            await _fetchArticles(reset: true);
-          },
+          articles: _combinedArticles,
+          viewsForArticle: _viewsForArticle,
+          accentColor: _accentColor,
+          onOpenArticle: _openArticle,
         ),
       ),
     );
@@ -972,7 +901,7 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
                 Container(
                   padding: const EdgeInsets.all(6),
                   decoration: BoxDecoration(
-                    color: widget.accentColor,
+                    color: _accentColor,
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: const Icon(
@@ -1010,28 +939,18 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
         drawer: _buildNews10Drawer(softBg),
         body: Column(
           children: [
-            if (_showSearchBar)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-                child: TextField(
-                  autofocus: true,
-                  onChanged: (v) => setState(() => _searchQuery = v),
-                  decoration: InputDecoration(
-                    hintText: 'ابحث في $_appTitle...',
-                    prefixIcon: const Icon(Icons.search_rounded),
-                    suffixIcon: IconButton(
-                      icon: const Icon(Icons.close_rounded),
-                      onPressed: () => setState(() {
-                        _searchQuery = '';
-                        _showSearchBar = false;
-                      }),
-                    ),
-                    filled: true,
-                    fillColor: softBg,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide.none,
-                    ),
+            if (_bannerActive && _bannerText.isNotEmpty)
+              Container(
+                width: double.infinity,
+                color: _accentColor,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                child: Text(
+                  _bannerText,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 12.5,
                   ),
                 ),
               ),
@@ -1091,7 +1010,7 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
                   children: [
                     Icon(
                       active ? activeItems[i] : items[i],
-                      color: active ? widget.accentColor : Colors.grey,
+                      color: active ? _accentColor : Colors.grey,
                     ),
                     const SizedBox(height: 6),
                     AnimatedContainer(
@@ -1099,7 +1018,7 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
                       height: 3,
                       width: active ? 26 : 0,
                       decoration: BoxDecoration(
-                        color: widget.accentColor,
+                        color: _accentColor,
                         borderRadius: BorderRadius.circular(4),
                       ),
                     ),
@@ -1134,7 +1053,7 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
             ),
             child: Column(
               children: [
-                const Icon(Icons.wb_sunny_rounded, color: Colors.white, size: 38),
+                const Icon(Icons.auto_awesome_rounded, color: Colors.white, size: 36),
                 const SizedBox(height: 8),
                 Text(
                   _appTitle,
@@ -1171,10 +1090,10 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
               padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
               children: [
                 _drawerRow(
-                  icon: Icons.play_arrow_outlined,
-                  title: 'البث والمستجدات',
-                  badgeText: 'مباشر',
-                  badgeColor: widget.accentColor,
+                  icon: Icons.bolt_rounded,
+                  title: 'الأكثر رواجاً',
+                  badgeText: 'رائج',
+                  badgeColor: _accentColor,
                   onTap: () {
                     Navigator.pop(context);
                     setState(() => _bottomIndex = 2);
@@ -1182,10 +1101,10 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
                 ),
                 _drawerRow(
                   icon: Icons.person_outline_rounded,
-                  title: 'ملف الناشر والإحصائيات',
+                  title: 'عن الموقع وإحصائياته',
                   onTap: () {
                     Navigator.pop(context);
-                    _openPublisherProfile();
+                    _openPublisherSummary();
                   },
                 ),
                 _drawerRow(
@@ -1209,14 +1128,6 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
                   },
                 ),
                 _drawerRow(
-                  icon: Icons.dashboard_customize_outlined,
-                  title: 'لوحة التحكم (PC)',
-                  onTap: () {
-                    Navigator.pop(context);
-                    _openPcControlPanel();
-                  },
-                ),
-                _drawerRow(
                   icon: Icons.brightness_6_outlined,
                   title: widget.isDark ? 'الوضع النهاري' : 'الوضع الليلي',
                   onTap: () {
@@ -1226,7 +1137,7 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
                 ),
                 _drawerRow(
                   icon: Icons.public_rounded,
-                  title: 'زيارة الموقع الرسمي',
+                  title: 'زيارة موقع عرب سما',
                   onTap: () async {
                     Navigator.pop(context);
                     await launchUrl(
@@ -1241,7 +1152,7 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
           Padding(
             padding: const EdgeInsets.only(bottom: 24),
             child: FloatingActionButton.small(
-              backgroundColor: widget.accentColor,
+              backgroundColor: _accentColor,
               foregroundColor: Colors.white,
               onPressed: () => Navigator.pop(context),
               child: const Icon(Icons.arrow_forward_rounded),
@@ -1274,7 +1185,7 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
               decoration: BoxDecoration(
-                color: badgeColor ?? widget.accentColor,
+                color: badgeColor ?? _accentColor,
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Text(
@@ -1294,14 +1205,14 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
   }
 
   Widget _buildBodyByTab(Color softBg) {
-    if (_bottomIndex == 1) return _buildNews10CategoriesScreen(softBg);
-    if (_bottomIndex == 2) return _buildNews10TrendingScreen(softBg);
-    if (_bottomIndex == 3) return _buildNews10AllPagesScreen(softBg);
-    if (_bottomIndex == 4) return _buildNews10SavedScreen(softBg);
-    return _buildNews10HomeFeed(softBg);
+    if (_bottomIndex == 1) return _buildCategoriesScreen();
+    if (_bottomIndex == 2) return _buildTrendingScreen(softBg);
+    if (_bottomIndex == 3) return _buildAllPagesScreen(softBg);
+    if (_bottomIndex == 4) return _buildSavedScreen(softBg);
+    return _buildHomeFeed(softBg);
   }
 
-  Widget _buildNews10HomeFeed(Color softBg) {
+  Widget _buildHomeFeed(Color softBg) {
     final articles = _combinedArticles;
     if (_isLoading && articles.isEmpty) {
       return const Center(child: CircularProgressIndicator());
@@ -1325,7 +1236,11 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
     }.take(10).toList();
 
     return RefreshIndicator(
-      onRefresh: () => _fetchArticles(reset: true),
+      onRefresh: () async {
+        await _fetchRemoteConfig();
+        await _fetchSharedCounters();
+        await _fetchArticles(reset: true);
+      },
       child: ListView(
         padding: const EdgeInsets.only(bottom: 24),
         children: [
@@ -1344,7 +1259,6 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
                 ],
               ),
             ),
-          // 1. News Today Hero
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
             child: Row(
@@ -1362,14 +1276,10 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
             ),
           ),
           if (hero != null) _buildHeroCard(hero),
-
-          // 2. Top Categories Horizontal Strip
           Container(
             margin: const EdgeInsets.symmetric(vertical: 18),
             padding: const EdgeInsets.symmetric(vertical: 16),
-            color: widget.isDark
-                ? const Color(0xFF171E30)
-                : const Color(0xFFFDF8E8),
+            color: widget.isDark ? const Color(0xFF171E30) : const Color(0xFFFDF8E8),
             height: 185,
             child: Row(
               children: [
@@ -1452,8 +1362,6 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
               ],
             ),
           ),
-
-          // 3. Trending Section
           if (trending.isNotEmpty) ...[
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -1466,7 +1374,7 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
                   ),
                   FilledButton(
                     style: FilledButton.styleFrom(
-                      backgroundColor: widget.accentColor,
+                      backgroundColor: _accentColor,
                       padding: const EdgeInsets.symmetric(horizontal: 14),
                       minimumSize: const Size(0, 32),
                       shape: RoundedRectangleBorder(
@@ -1482,8 +1390,6 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
             const SizedBox(height: 10),
             ...trending.map((a) => _buildTrendingRowCard(a, softBg)),
           ],
-
-          // 4. Editorial Choice Dark Navy Section
           if (editorial.isNotEmpty)
             Container(
               margin: const EdgeInsets.symmetric(vertical: 18),
@@ -1602,8 +1508,6 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
                 ],
               ),
             ),
-
-          // 5. For You 2-Column Grid
           if (forYou.isNotEmpty) ...[
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -1616,7 +1520,7 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
                   ),
                   FilledButton(
                     style: FilledButton.styleFrom(
-                      backgroundColor: widget.accentColor,
+                      backgroundColor: _accentColor,
                       padding: const EdgeInsets.symmetric(horizontal: 14),
                       minimumSize: const Size(0, 32),
                       shape: RoundedRectangleBorder(
@@ -1643,8 +1547,6 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
               itemBuilder: (context, idx) => _buildForYouCard(forYou[idx]),
             ),
           ],
-
-          // 6. Newest / Popular / Featured Segmented List
           Container(
             color: softBg,
             padding: const EdgeInsets.all(16),
@@ -1660,7 +1562,7 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
                     children: [
                       _segmentButton('الأحدث', 0),
                       _segmentButton('الأكثر مشاهدة', 1),
-                      _segmentButton('المميزة', 2),
+                      _segmentButton('الأكثر إعجاباً', 2),
                     ],
                   ),
                 ),
@@ -1738,7 +1640,7 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 11),
           decoration: BoxDecoration(
-            color: active ? widget.accentColor : Colors.transparent,
+            color: active ? _accentColor : Colors.transparent,
             borderRadius: BorderRadius.circular(10),
           ),
           alignment: Alignment.center,
@@ -1791,7 +1693,7 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
                 children: [
                   CircleAvatar(
                     radius: 16,
-                    backgroundColor: widget.accentColor,
+                    backgroundColor: _accentColor,
                     child: const Icon(
                       Icons.auto_awesome_rounded,
                       color: Colors.white,
@@ -1813,7 +1715,7 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                     decoration: BoxDecoration(
-                      color: widget.accentColor,
+                      color: _accentColor,
                       borderRadius: BorderRadius.circular(14),
                     ),
                     child: Text(
@@ -2056,7 +1958,7 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    '${a.category} • ${_viewsForArticle(a)} مشاهدة',
+                    '${a.category} • ${_viewsForArticle(a)} مشاهدة • ${_likesForArticle(a)} إعجاب',
                     style: const TextStyle(color: Colors.grey, fontSize: 11.5),
                   ),
                 ],
@@ -2068,8 +1970,7 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
     );
   }
 
-  // Tab 1: News10 Category Grid
-  Widget _buildNews10CategoriesScreen(Color softBg) {
+  Widget _buildCategoriesScreen() {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -2146,8 +2047,7 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
     );
   }
 
-  // Tab 2: Trending & Most Viewed
-  Widget _buildNews10TrendingScreen(Color softBg) {
+  Widget _buildTrendingScreen(Color softBg) {
     final sorted = List<ArabSamaArticle>.from(_combinedArticles)
       ..sort((a, b) => _viewsForArticle(b).compareTo(_viewsForArticle(a)));
     return ListView(
@@ -2156,7 +2056,7 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
         const Padding(
           padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
           child: Text(
-            'المقالات الأكثر مشاهدة ورواجاً',
+            'الأكثر مشاهدة ورواجاً',
             style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
           ),
         ),
@@ -2165,9 +2065,10 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
     );
   }
 
-  // Tab 3: All Pages (Dedicated screen matching News10 All Pages)
-  Widget _buildNews10AllPagesScreen(Color softBg) {
-    final pages = _allPages;
+  Widget _buildAllPagesScreen(Color softBg) {
+    if (_sitePages.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -2176,54 +2077,54 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
           style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
         ),
         const SizedBox(height: 14),
-        _allPageTile(
-          title: 'ملف الناشر والإحصائيات',
-          softBg: softBg,
-          onTap: _openPublisherProfile,
-        ),
-        _allPageTile(
-          title: 'لوحة التحكم الكاملة (PC)',
-          softBg: softBg,
-          onTap: _openPcControlPanel,
-        ),
-        ...pages.map(
-          (page) => _allPageTile(
-            title: page.title,
-            softBg: softBg,
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => Directionality(
-                  textDirection: TextDirection.rtl,
-                  child: Scaffold(
-                    appBar: AppBar(title: Text(page.title)),
-                    body: SingleChildScrollView(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (page.updated.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 10),
-                              child: Text(
-                                'آخر تحديث: ${page.updated}',
-                                style: const TextStyle(color: Colors.grey, fontSize: 12),
+        ..._sitePages.map(
+          (page) => Container(
+            margin: const EdgeInsets.only(bottom: 12),
+            decoration: BoxDecoration(
+              color: softBg,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: ListTile(
+              title: Text(
+                page.title,
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+              ),
+              trailing: const Icon(Icons.arrow_back_rounded, size: 18),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => Directionality(
+                    textDirection: TextDirection.rtl,
+                    child: Scaffold(
+                      appBar: AppBar(title: Text(page.title)),
+                      body: SingleChildScrollView(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (page.updated.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 10),
+                                child: Text(
+                                  'آخر تحديث: ${page.updated}',
+                                  style: const TextStyle(color: Colors.grey, fontSize: 12),
+                                ),
                               ),
+                            Text(
+                              _htmlToPlainText(page.html),
+                              style: const TextStyle(fontSize: 16, height: 1.75),
                             ),
-                          Text(
-                            _htmlToPlainText(page.html),
-                            style: const TextStyle(fontSize: 16, height: 1.75),
-                          ),
-                          const SizedBox(height: 20),
-                          OutlinedButton.icon(
-                            onPressed: () => launchUrl(
-                              Uri.parse(page.url),
-                              mode: LaunchMode.externalApplication,
+                            const SizedBox(height: 20),
+                            OutlinedButton.icon(
+                              onPressed: () => launchUrl(
+                                Uri.parse(page.url),
+                                mode: LaunchMode.externalApplication,
+                              ),
+                              icon: const Icon(Icons.open_in_browser_rounded),
+                              label: const Text('فتح الصفحة في المتصفح'),
                             ),
-                            icon: const Icon(Icons.open_in_browser_rounded),
-                            label: const Text('فتح الصفحة في المتصفح'),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -2236,30 +2137,7 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
     );
   }
 
-  Widget _allPageTile({
-    required String title,
-    required Color softBg,
-    required VoidCallback onTap,
-  }) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: softBg,
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: ListTile(
-        title: Text(
-          title,
-          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-        ),
-        trailing: const Icon(Icons.arrow_back_rounded, size: 18),
-        onTap: onTap,
-      ),
-    );
-  }
-
-  // Tab 4: Saved Bookmarks
-  Widget _buildNews10SavedScreen(Color softBg) {
+  Widget _buildSavedScreen(Color softBg) {
     if (_savedArticles.isEmpty) {
       return const Center(child: Text('لا توجد مقالات محفوظة بعد'));
     }
@@ -2279,37 +2157,38 @@ class _News10HomeScreenState extends State<_News10HomeScreen> {
   }
 }
 
-class _News10ArticleDetailScreen extends StatefulWidget {
+class _ReaderArticleDetailScreen extends StatefulWidget {
   final ArabSamaArticle article;
   final List<ArabSamaArticle> relatedArticles;
   final int views;
   final int likes;
-  final List<String> comments;
   final String dateLabel;
   final bool showViews;
   final bool showDates;
   final bool isBookmarked;
   final Color accentColor;
-  final VoidCallback onLike;
-  final ValueChanged<String> onAddComment;
+  final Future<int> Function() onLike;
+  final Future<List<ArticleCommentItem>> Function() onLoadComments;
+  final Future<List<ArticleCommentItem>> Function(String author, String text)
+      onSendComment;
   final VoidCallback onToggleBookmark;
   final ValueChanged<ArabSamaArticle> onOpenRelated;
   final Map<String, bool> slotEnabled;
   final Map<String, String> slotUnits;
 
-  const _News10ArticleDetailScreen({
+  const _ReaderArticleDetailScreen({
     required this.article,
     required this.relatedArticles,
     required this.views,
     required this.likes,
-    required this.comments,
     required this.dateLabel,
     required this.showViews,
     required this.showDates,
     required this.isBookmarked,
     required this.accentColor,
     required this.onLike,
-    required this.onAddComment,
+    required this.onLoadComments,
+    required this.onSendComment,
     required this.onToggleBookmark,
     required this.onOpenRelated,
     required this.slotEnabled,
@@ -2317,27 +2196,54 @@ class _News10ArticleDetailScreen extends StatefulWidget {
   });
 
   @override
-  State<_News10ArticleDetailScreen> createState() =>
-      _News10ArticleDetailScreenState();
+  State<_ReaderArticleDetailScreen> createState() =>
+      _ReaderArticleDetailScreenState();
 }
 
-class _News10ArticleDetailScreenState
-    extends State<_News10ArticleDetailScreen> {
+class _ReaderArticleDetailScreenState
+    extends State<_ReaderArticleDetailScreen> {
+  final TextEditingController _nameCtrl = TextEditingController();
   final TextEditingController _commentCtrl = TextEditingController();
-  late int _localLikes;
-  late List<String> _localComments;
+
+  late int _likesCount;
+  List<ArticleCommentItem> _comments = [];
+  bool _loadingComments = true;
+  bool _sendingComment = false;
 
   @override
   void initState() {
     super.initState();
-    _localLikes = widget.likes;
-    _localComments = List.of(widget.comments);
+    _likesCount = widget.likes;
+    _loadComments();
   }
 
   @override
   void dispose() {
+    _nameCtrl.dispose();
     _commentCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadComments() async {
+    final list = await widget.onLoadComments();
+    if (!mounted) return;
+    setState(() {
+      _comments = list;
+      _loadingComments = false;
+    });
+  }
+
+  Future<void> _submitComment() async {
+    final txt = _commentCtrl.text.trim();
+    if (txt.isEmpty || _sendingComment) return;
+    setState(() => _sendingComment = true);
+    final updated = await widget.onSendComment(_nameCtrl.text.trim(), txt);
+    if (!mounted) return;
+    setState(() {
+      _comments = updated;
+      _sendingComment = false;
+      _commentCtrl.clear();
+    });
   }
 
   List<String> _splitParagraphsForMidAd(String plainText) {
@@ -2437,15 +2343,15 @@ class _News10ArticleDetailScreenState
                           child: Column(
                             children: [
                               InkWell(
-                                onTap: () {
-                                  setState(() => _localLikes++);
-                                  widget.onLike();
+                                onTap: () async {
+                                  final updated = await widget.onLike();
+                                  if (mounted) setState(() => _likesCount = updated);
                                 },
                                 child: const CircleAvatar(
                                   radius: 17,
                                   backgroundColor: Color(0xFFFF4D6D),
                                   child: Icon(
-                                    Icons.favorite_border_rounded,
+                                    Icons.favorite_rounded,
                                     color: Colors.white,
                                     size: 18,
                                   ),
@@ -2453,7 +2359,7 @@ class _News10ArticleDetailScreenState
                               ),
                               const SizedBox(height: 6),
                               Text(
-                                '$_localLikes إعجاب',
+                                '$_likesCount إعجاب',
                                 style: const TextStyle(
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.bold,
@@ -2664,7 +2570,7 @@ class _News10ArticleDetailScreenState
                     ],
                     const SizedBox(height: 14),
                     Text(
-                      'التعليقات (${_localComments.length})',
+                      'التعليقات (${_comments.length})',
                       style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
                     ),
                     const SizedBox(height: 10),
@@ -2677,10 +2583,18 @@ class _News10ArticleDetailScreenState
                       child: Column(
                         children: [
                           TextField(
+                            controller: _nameCtrl,
+                            decoration: const InputDecoration(
+                              hintText: 'اسمك (اختياري)',
+                              border: InputBorder.none,
+                            ),
+                          ),
+                          const Divider(height: 1),
+                          TextField(
                             controller: _commentCtrl,
                             maxLines: 3,
                             decoration: const InputDecoration(
-                              hintText: 'اكتب تعليقك هنا...',
+                              hintText: 'اكتب تعليقك ليظهر للقراء...',
                               border: InputBorder.none,
                             ),
                           ),
@@ -2690,26 +2604,53 @@ class _News10ArticleDetailScreenState
                               style: FilledButton.styleFrom(
                                 backgroundColor: widget.accentColor,
                               ),
-                              onPressed: () {
-                                final txt = _commentCtrl.text.trim();
-                                if (txt.isEmpty) return;
-                                setState(() => _localComments.add(txt));
-                                widget.onAddComment(txt);
-                                _commentCtrl.clear();
-                              },
-                              child: const Text('إرسال التعليق'),
+                              onPressed: _sendingComment ? null : _submitComment,
+                              child: Text(
+                                _sendingComment ? 'جاري الإرسال...' : 'إرسال التعليق',
+                              ),
                             ),
                           ),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 10),
-                    ..._localComments.map(
-                      (c) => ListTile(
-                        leading: const CircleAvatar(child: Icon(Icons.person)),
-                        title: Text(c),
+                    const SizedBox(height: 12),
+                    if (_loadingComments)
+                      const Center(child: CircularProgressIndicator())
+                    else if (_comments.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 8),
+                        child: Text('لا توجد تعليقات بعد، كن أول من يعلق.'),
+                      )
+                    else
+                      ..._comments.map(
+                        (c) => Card(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          child: ListTile(
+                            leading: const CircleAvatar(child: Icon(Icons.person)),
+                            title: Text(
+                              c.author,
+                              style: const TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                            subtitle: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const SizedBox(height: 4),
+                                Text(c.text),
+                                if (c.date.isNotEmpty) ...[
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    c.date,
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: Colors.grey,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
                   ],
                 ),
               ),
@@ -2721,21 +2662,21 @@ class _News10ArticleDetailScreenState
   }
 }
 
-class _News10PublisherProfileScreen extends StatelessWidget {
+class _ReaderPublisherScreen extends StatelessWidget {
   final String appTitle;
+  final String appSubtitle;
   final List<ArabSamaArticle> articles;
   final int Function(ArabSamaArticle) viewsForArticle;
   final Color accentColor;
   final ValueChanged<ArabSamaArticle> onOpenArticle;
-  final VoidCallback onOpenControlPanel;
 
-  const _News10PublisherProfileScreen({
+  const _ReaderPublisherScreen({
     required this.appTitle,
+    required this.appSubtitle,
     required this.articles,
     required this.viewsForArticle,
     required this.accentColor,
     required this.onOpenArticle,
-    required this.onOpenControlPanel,
   });
 
   @override
@@ -2748,7 +2689,7 @@ class _News10PublisherProfileScreen extends StatelessWidget {
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
-        appBar: AppBar(title: const Text('ملف الناشر'), centerTitle: true),
+        appBar: AppBar(title: const Text('عن الموقع'), centerTitle: true),
         body: ListView(
           padding: const EdgeInsets.all(16),
           children: [
@@ -2756,138 +2697,54 @@ class _News10PublisherProfileScreen extends StatelessWidget {
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(20),
-                gradient: LinearGradient(
-                  colors: [
-                    const Color(0xFFFFF8E1),
-                    softBg,
-                  ],
-                ),
+                color: softBg,
               ),
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  CircleAvatar(
-                    radius: 34,
-                    backgroundColor: accentColor,
-                    child: const Icon(
-                      Icons.auto_stories_rounded,
-                      color: Colors.white,
-                      size: 32,
-                    ),
+                  Text(
+                    appTitle,
+                    style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
                   ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          appTitle,
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.black87,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: accentColor,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: const Text(
-                            'الناشر الرسمي',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            _statCol('${articles.length}', 'مقال'),
-                            _statCol('$totalViews', 'مشاهدة'),
-                            _statCol('arabsama.org', 'الموقع'),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: onOpenControlPanel,
-                    icon: const Icon(Icons.settings_rounded, color: Colors.black87),
+                  const SizedBox(height: 4),
+                  Text(appSubtitle, style: const TextStyle(color: Colors.grey)),
+                  const SizedBox(height: 14),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      _statBox('${articles.length}', 'مقال معروض'),
+                      _statBox('$totalViews', 'إجمالي المشاهدات'),
+                      _statBox('arabsama.org', 'الموقع الرسمي'),
+                    ],
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 20),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  'مقالات الموقع',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
-                ),
-                Text(
-                  '${articles.length} مقال',
-                  style: const TextStyle(color: Colors.grey, fontSize: 12),
-                ),
-              ],
+            const SizedBox(height: 18),
+            const Text(
+              'أبرز المقالات',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
             ),
-            const SizedBox(height: 12),
-            ...articles.take(10).map(
-                  (a) => GestureDetector(
-                    onTap: () => onOpenArticle(a),
-                    child: Container(
-                      margin: const EdgeInsets.only(bottom: 12),
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: softBg,
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Row(
-                        children: [
-                          ClipOval(
-                            child: Image.network(
-                              a.imageUrl,
-                              width: 58,
-                              height: 58,
-                              fit: BoxFit.cover,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  a.title,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 14,
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  '${a.category} • ${viewsForArticle(a)} مشاهدة',
-                                  style: const TextStyle(
-                                    color: Colors.grey,
-                                    fontSize: 11.5,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
+            const SizedBox(height: 10),
+            ...articles.take(8).map(
+                  (a) => ListTile(
+                    contentPadding: const EdgeInsets.symmetric(vertical: 4),
+                    leading: ClipOval(
+                      child: Image.network(
+                        a.imageUrl,
+                        width: 52,
+                        height: 52,
+                        fit: BoxFit.cover,
                       ),
                     ),
+                    title: Text(
+                      a.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    subtitle: Text('${a.category} • ${viewsForArticle(a)} مشاهدة'),
+                    onTap: () => onOpenArticle(a),
                   ),
                 ),
           ],
@@ -2896,637 +2753,13 @@ class _News10PublisherProfileScreen extends StatelessWidget {
     );
   }
 
-  Widget _statCol(String val, String label) {
+  Widget _statBox(String value, String label) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          val,
-          style: const TextStyle(
-            fontWeight: FontWeight.w800,
-            fontSize: 13.5,
-            color: Colors.black87,
-          ),
-        ),
-        Text(
-          label,
-          style: const TextStyle(fontSize: 10.5, color: Colors.black54),
-        ),
+        Text(value, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+        Text(label, style: const TextStyle(color: Colors.grey, fontSize: 11.5)),
       ],
-    );
-  }
-}
-
-class _PcControlPanelScreen extends StatefulWidget {
-  final String appTitle;
-  final String appSubtitle;
-  final Color accentColor;
-  final bool showDates;
-  final bool showViews;
-  final int maxResults;
-  final List<CategorySpec> categories;
-  final Map<String, bool> slotEnabled;
-  final Map<String, String> slotUnits;
-  final List<ArabSamaArticle> customPosts;
-  final List<ArabSamaSitePage> customPages;
-  final Map<String, dynamic> Function() exportJson;
-  final Future<void> Function({
-    required String title,
-    required String subtitle,
-    required Color color,
-    required bool dates,
-    required bool views,
-    required int results,
-    required List<CategorySpec> cats,
-    required Map<String, bool> slotsOn,
-    required Map<String, String> slotsIds,
-  }) onSaveSettings;
-  final Future<void> Function(ArabSamaArticle post) onAddCustomPost;
-  final Future<void> Function(int index) onDeleteCustomPost;
-  final Future<void> Function(ArabSamaSitePage page) onAddCustomPage;
-  final Future<void> Function(int index) onDeleteCustomPage;
-  final Future<void> Function(Map<String, dynamic> jsonMap) onImportJson;
-
-  const _PcControlPanelScreen({
-    required this.appTitle,
-    required this.appSubtitle,
-    required this.accentColor,
-    required this.showDates,
-    required this.showViews,
-    required this.maxResults,
-    required this.categories,
-    required this.slotEnabled,
-    required this.slotUnits,
-    required this.customPosts,
-    required this.customPages,
-    required this.exportJson,
-    required this.onSaveSettings,
-    required this.onAddCustomPost,
-    required this.onDeleteCustomPost,
-    required this.onAddCustomPage,
-    required this.onDeleteCustomPage,
-    required this.onImportJson,
-  });
-
-  @override
-  State<_PcControlPanelScreen> createState() => _PcControlPanelScreenState();
-}
-
-class _PcControlPanelScreenState extends State<_PcControlPanelScreen> {
-  int _section = 0;
-
-  late final TextEditingController _titleCtrl;
-  late final TextEditingController _subtitleCtrl;
-  late final TextEditingController _newCatNameCtrl;
-  late final TextEditingController _newCatSubCtrl;
-  late final TextEditingController _postTitleCtrl;
-  late final TextEditingController _postCatCtrl;
-  late final TextEditingController _postImgCtrl;
-  late final TextEditingController _postBodyCtrl;
-  late final TextEditingController _pageTitleCtrl;
-  late final TextEditingController _pageBodyCtrl;
-  late final TextEditingController _jsonCtrl;
-
-  late Color _color;
-  late bool _dates;
-  late bool _views;
-  late double _results;
-  late List<CategorySpec> _cats;
-  late Map<String, bool> _slotsOn;
-  late Map<String, TextEditingController> _slotUnitCtrls;
-
-  @override
-  void initState() {
-    super.initState();
-    _titleCtrl = TextEditingController(text: widget.appTitle);
-    _subtitleCtrl = TextEditingController(text: widget.appSubtitle);
-    _newCatNameCtrl = TextEditingController();
-    _newCatSubCtrl = TextEditingController();
-    _postTitleCtrl = TextEditingController();
-    _postCatCtrl = TextEditingController(
-      text: widget.categories.isNotEmpty ? widget.categories.first.name : 'منوعات',
-    );
-    _postImgCtrl = TextEditingController(text: '$kSiteUrl/favicon.ico');
-    _postBodyCtrl = TextEditingController();
-    _pageTitleCtrl = TextEditingController();
-    _pageBodyCtrl = TextEditingController();
-    _jsonCtrl = TextEditingController(
-      text: const JsonEncoder.withIndent('  ').convert(widget.exportJson()),
-    );
-
-    _color = widget.accentColor;
-    _dates = widget.showDates;
-    _views = widget.showViews;
-    _results = widget.maxResults.toDouble();
-    _cats = List.of(widget.categories);
-    _slotsOn = Map.of(widget.slotEnabled);
-    _slotUnitCtrls = {
-      for (final k in widget.slotEnabled.keys)
-        k: TextEditingController(text: widget.slotUnits[k] ?? kTestBannerAdUnitId),
-    };
-  }
-
-  @override
-  void dispose() {
-    _titleCtrl.dispose();
-    _subtitleCtrl.dispose();
-    _newCatNameCtrl.dispose();
-    _newCatSubCtrl.dispose();
-    _postTitleCtrl.dispose();
-    _postCatCtrl.dispose();
-    _postImgCtrl.dispose();
-    _postBodyCtrl.dispose();
-    _pageTitleCtrl.dispose();
-    _pageBodyCtrl.dispose();
-    _jsonCtrl.dispose();
-    for (final c in _slotUnitCtrls.values) {
-      c.dispose();
-    }
-    super.dispose();
-  }
-
-  Future<void> _saveAll() async {
-    await widget.onSaveSettings(
-      title: _titleCtrl.text.trim(),
-      subtitle: _subtitleCtrl.text.trim(),
-      color: _color,
-      dates: _dates,
-      views: _views,
-      results: _results.round(),
-      cats: _cats,
-      slotsOn: _slotsOn,
-      slotsIds: {for (final e in _slotUnitCtrls.entries) e.key: e.value.text.trim()},
-    );
-    _jsonCtrl.text = const JsonEncoder.withIndent('  ').convert(widget.exportJson());
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('تم حفظ جميع التعديلات بنجاح')),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final isWide = MediaQuery.of(context).size.width >= 760;
-    final sections = [
-      'العامة والأقسام',
-      'الإعلانات (6)',
-      'إضافة مقال/صفحة',
-      'نسخ/لصق JSON',
-    ];
-
-    return Directionality(
-      textDirection: TextDirection.rtl,
-      child: Scaffold(
-        appBar: AppBar(
-          title: const Text('لوحة التحكم الكاملة للتطبيق (للكمبيوتر والهاتف)'),
-          actions: [
-            TextButton.icon(
-              onPressed: _saveAll,
-              icon: const Icon(Icons.save_rounded),
-              label: const Text('حفظ التغييرات'),
-            ),
-          ],
-        ),
-        body: isWide
-            ? Row(
-                children: [
-                  NavigationRail(
-                    selectedIndex: _section,
-                    onDestinationSelected: (i) => setState(() => _section = i),
-                    labelType: NavigationRailLabelType.all,
-                    destinations: const [
-                      NavigationRailDestination(
-                        icon: Icon(Icons.tune_rounded),
-                        label: Text('العامة والأقسام'),
-                      ),
-                      NavigationRailDestination(
-                        icon: Icon(Icons.ad_units_rounded),
-                        label: Text('الإعلانات'),
-                      ),
-                      NavigationRailDestination(
-                        icon: Icon(Icons.post_add_rounded),
-                        label: Text('مقال/صفحة'),
-                      ),
-                      NavigationRailDestination(
-                        icon: Icon(Icons.code_rounded),
-                        label: Text('JSON'),
-                      ),
-                    ],
-                  ),
-                  const VerticalDivider(width: 1),
-                  Expanded(child: _buildSectionBody()),
-                ],
-              )
-            : Column(
-                children: [
-                  SizedBox(
-                    height: 48,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      itemCount: sections.length,
-                      separatorBuilder: (_, __) => const SizedBox(width: 8),
-                      itemBuilder: (context, i) => ChoiceChip(
-                        label: Text(sections[i]),
-                        selected: _section == i,
-                        onSelected: (_) => setState(() => _section = i),
-                      ),
-                    ),
-                  ),
-                  Expanded(child: _buildSectionBody()),
-                ],
-              ),
-      ),
-    );
-  }
-
-  Widget _buildSectionBody() {
-    switch (_section) {
-      case 1:
-        return _buildAdsSection();
-      case 2:
-        return _buildContentSection();
-      case 3:
-        return _buildJsonSection();
-      default:
-        return _buildGeneralSection();
-    }
-  }
-
-  Widget _buildGeneralSection() {
-    const palette = [
-      kNewsCoral,
-      Color(0xFF4A00E0),
-      Color(0xFF0077B6),
-      Color(0xFF008000),
-      Color(0xFFE65100),
-    ];
-
-    return ListView(
-      padding: const EdgeInsets.all(18),
-      children: [
-        const Text('هوية التطبيق والعرض',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _titleCtrl,
-          decoration: const InputDecoration(
-            labelText: 'اسم التطبيق',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _subtitleCtrl,
-          decoration: const InputDecoration(
-            labelText: 'الوصف الفرعي',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 14),
-        const Text('اللون الرئيسي:'),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 10,
-          children: palette.map((c) {
-            final selected = _color.toARGB32() == c.toARGB32();
-            return InkWell(
-              onTap: () => setState(() => _color = c),
-              child: CircleAvatar(
-                backgroundColor: c,
-                child: selected ? const Icon(Icons.check, color: Colors.white) : null,
-              ),
-            );
-          }).toList(),
-        ),
-        const SizedBox(height: 12),
-        SwitchListTile(
-          title: const Text('إظهار تاريخ النشر والتحديث'),
-          value: _dates,
-          onChanged: (v) => setState(() => _dates = v),
-        ),
-        SwitchListTile(
-          title: const Text('إظهار عداد المشاهدات'),
-          value: _views,
-          onChanged: (v) => setState(() => _views = v),
-        ),
-        Text('عدد المقالات في كل تحميل: ${_results.round()}'),
-        Slider(
-          value: _results,
-          min: 6,
-          max: 30,
-          divisions: 24,
-          onChanged: (v) => setState(() => _results = v),
-        ),
-        const Divider(height: 28),
-        const Text('إدارة الأقسام',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _newCatNameCtrl,
-                decoration: const InputDecoration(
-                  hintText: 'اسم القسم الجديد',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: TextField(
-                controller: _newCatSubCtrl,
-                decoration: const InputDecoration(
-                  hintText: 'وصف مختصر',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            FilledButton(
-              onPressed: () {
-                final name = _newCatNameCtrl.text.trim();
-                if (name.isEmpty) return;
-                setState(() {
-                  _cats.add(
-                    CategorySpec(
-                      name,
-                      _newCatSubCtrl.text.trim().isEmpty
-                          ? 'مقالات وتقارير'
-                          : _newCatSubCtrl.text.trim(),
-                      _color,
-                      [_color, kNewsNavy],
-                    ),
-                  );
-                  _newCatNameCtrl.clear();
-                  _newCatSubCtrl.clear();
-                });
-              },
-              child: const Text('إضافة'),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        ..._cats.asMap().entries.map(
-              (entry) => ListTile(
-                title: Text(entry.value.name),
-                subtitle: Text(entry.value.subtitle),
-                trailing: IconButton(
-                  icon: const Icon(Icons.delete_outline),
-                  onPressed: () => setState(() => _cats.removeAt(entry.key)),
-                ),
-              ),
-            ),
-      ],
-    );
-  }
-
-  Widget _buildAdsSection() {
-    const slotLabels = {
-      'top_header': 'بانر أعلى التطبيق',
-      'in_feed_list': 'إعلان وسط قائمة المقالات',
-      'article_top': 'إعلان أعلى المقال',
-      'article_mid': 'إعلان منتصف المقال',
-      'article_bottom': 'إعلان أسفل المقال',
-      'sticky_footer': 'بانر ثابت أسفل الشاشة',
-    };
-
-    return ListView(
-      padding: const EdgeInsets.all(18),
-      children: [
-        const Text('التحكم الكامل بالإعلانات (6 أماكن)',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 12),
-        ..._slotsOn.keys.map((slot) {
-          return Card(
-            margin: const EdgeInsets.only(bottom: 12),
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                children: [
-                  SwitchListTile(
-                    title: Text(
-                      slotLabels[slot] ?? slot,
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    value: _slotsOn[slot] ?? true,
-                    onChanged: (v) => setState(() => _slotsOn[slot] = v),
-                  ),
-                  TextField(
-                    controller: _slotUnitCtrls[slot],
-                    decoration: const InputDecoration(
-                      labelText: 'معرف الوحدة الإعلانية (Ad Unit ID)',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        }),
-      ],
-    );
-  }
-
-  Widget _buildContentSection() {
-    final today = DateTime.now().toIso8601String().split('T').first;
-    return ListView(
-      padding: const EdgeInsets.all(18),
-      children: [
-        const Text('إضافة مقال مخصص داخل التطبيق',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 10),
-        TextField(
-          controller: _postTitleCtrl,
-          decoration: const InputDecoration(
-            labelText: 'عنوان المقال',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _postCatCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'القسم',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: TextField(
-                controller: _postImgCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'رابط الصورة',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        TextField(
-          controller: _postBodyCtrl,
-          maxLines: 4,
-          decoration: const InputDecoration(
-            labelText: 'محتوى المقال',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 10),
-        FilledButton.icon(
-          onPressed: () async {
-            final title = _postTitleCtrl.text.trim();
-            if (title.isEmpty) return;
-            await widget.onAddCustomPost(
-              ArabSamaArticle(
-                id: 'custom_${DateTime.now().millisecondsSinceEpoch}',
-                title: title,
-                url: kSiteUrl,
-                contentHtml: '<p>${_postBodyCtrl.text.trim()}</p>',
-                imageUrl: _postImgCtrl.text.trim().isEmpty
-                    ? '$kSiteUrl/favicon.ico'
-                    : _postImgCtrl.text.trim(),
-                published: today,
-                updated: today,
-                author: 'إدارة عرب سما',
-                category: _postCatCtrl.text.trim().isEmpty
-                    ? 'منوعات'
-                    : _postCatCtrl.text.trim(),
-                baseViews: 1,
-              ),
-            );
-            _postTitleCtrl.clear();
-            _postBodyCtrl.clear();
-            setState(() {});
-          },
-          icon: const Icon(Icons.add_rounded),
-          label: const Text('نشر المقال'),
-        ),
-        ...widget.customPosts.asMap().entries.map(
-              (e) => ListTile(
-                title: Text(e.value.title),
-                subtitle: Text('${e.value.category} • ${e.value.published}'),
-                trailing: IconButton(
-                  icon: const Icon(Icons.delete_outline),
-                  onPressed: () async {
-                    await widget.onDeleteCustomPost(e.key);
-                    setState(() {});
-                  },
-                ),
-              ),
-            ),
-        const Divider(height: 28),
-        const Text('إضافة صفحة مخصصة',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 10),
-        TextField(
-          controller: _pageTitleCtrl,
-          decoration: const InputDecoration(
-            labelText: 'عنوان الصفحة',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 10),
-        TextField(
-          controller: _pageBodyCtrl,
-          maxLines: 4,
-          decoration: const InputDecoration(
-            labelText: 'محتوى الصفحة',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 10),
-        FilledButton.icon(
-          onPressed: () async {
-            final title = _pageTitleCtrl.text.trim();
-            if (title.isEmpty) return;
-            await widget.onAddCustomPage(
-              ArabSamaSitePage(
-                title: title,
-                url: kSiteUrl,
-                html: '<p>${_pageBodyCtrl.text.trim()}</p>',
-                updated: today,
-              ),
-            );
-            _pageTitleCtrl.clear();
-            _pageBodyCtrl.clear();
-            setState(() {});
-          },
-          icon: const Icon(Icons.post_add_rounded),
-          label: const Text('إضافة الصفحة'),
-        ),
-        ...widget.customPages.asMap().entries.map(
-              (e) => ListTile(
-                title: Text(e.value.title),
-                subtitle: Text(e.value.updated),
-                trailing: IconButton(
-                  icon: const Icon(Icons.delete_outline),
-                  onPressed: () async {
-                    await widget.onDeleteCustomPage(e.key);
-                    setState(() {});
-                  },
-                ),
-              ),
-            ),
-      ],
-    );
-  }
-
-  Widget _buildJsonSection() {
-    return Padding(
-      padding: const EdgeInsets.all(18),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text('نسخ أو لصق إعدادات التطبيق (JSON)',
-              style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 10),
-          Expanded(
-            child: TextField(
-              controller: _jsonCtrl,
-              maxLines: null,
-              expands: true,
-              decoration: const InputDecoration(border: OutlineInputBorder()),
-            ),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              FilledButton(
-                onPressed: () async {
-                  try {
-                    final parsed = jsonDecode(_jsonCtrl.text) as Map<String, dynamic>;
-                    await widget.onImportJson(parsed);
-                    if (!mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('تم تطبيق الإعدادات بنجاح')),
-                    );
-                  } catch (_) {
-                    if (!mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('صيغة JSON غير صحيحة')),
-                    );
-                  }
-                },
-                child: const Text('تطبيق الإعدادات'),
-              ),
-              const SizedBox(width: 10),
-              OutlinedButton(
-                onPressed: () => setState(() {
-                  _jsonCtrl.text =
-                      const JsonEncoder.withIndent('  ').convert(widget.exportJson());
-                }),
-                child: const Text('تحديث النص'),
-              ),
-            ],
-          ),
-        ],
-      ),
     );
   }
 }
